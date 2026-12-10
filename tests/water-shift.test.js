@@ -218,3 +218,89 @@ test('守恒校验会揭示独立修改井水而未记录任何交收', () => {
   plan.trips.T0001.liters = 1400;
   assert.throws(() => verifyAmounts(plan), { code:'stock' });
 });
+
+test('山边原签收可先于网络留存，回井清点后待核，相符补证才计入实送和损耗', () => {
+  let day = book();
+  day = act(day,'draw',{ at:3 });
+  const signed = act(day,'proof',{ slip:'SLIP-A1', plot:'N1', at:45, actual:160, note:'手机脱网签收' });
+  assert.equal(signed.trips.T0001.status, 'loaded');
+  assert.equal(signed.trips.T0001.deliveredAt, null);
+  const stale = totals(signed);
+  assert.equal(stale.onTruck, 200);
+  assert.equal(stale.delivered, 0);
+  assert.equal(stale.awaiting, 0);
+  assert.equal(signed.revision, 3);
+  assert.equal(signed.trips.T0001.proofs[0].at, 45);
+  assert.equal(signed.trips.T0001.proofs[0].status, 'pending');
+  assert.equal(vehicleSnapshot(signed,'V1').waiting.slip, 'SLIP-A1');
+  const again = record(signed, { revision:3, action:'proof', id:'T0001', slip:'SLIP-A1',
+    plot:'N1', at:45, actual:160, note:'手机脱网签收' });
+  assert.equal(again.replay, true);
+  assert.equal(again.day.revision, 3);
+  assert.equal(again.receipt.event.seq, 3);
+  assert.throws(() => record(signed, { revision:3, action:'proof', id:'T0001', slip:'SLIP-A1',
+    plot:'N1', at:45, actual:150, note:'改成另一组事实' }), { code:'reuse' });
+  assert.throws(() => act(signed,'deliver',{ at:45, actual:160 }), { code:'phase' });
+
+  const counted = act(signed,'back',{ at:75, back:35 });
+  assert.equal(counted.trips.T0001.status, 'pending');
+  assert.equal(counted.trips.T0001.cargo, 165);
+  assert.equal(counted.trips.T0001.pendingBack, 35);
+  assert.equal(totals(counted).awaiting, 165);
+  assert.equal(totals(counted).stock, 1155);
+  assert.equal(totals(counted).ledgerWater, 1320);
+  assert.throws(() => act(counted,'settle',{ at:80 }), { code:'phase' });
+  assert.throws(() => act(counted,'proof',{ slip:'SLIP-B2', plot:'N1', at:44, actual:10, note:'重复签收' }),
+    { code:'phase' });
+
+  const verified = act(counted,'verify',{ slip:'SLIP-A1', verdict:'match', at:76, note:'与回井相符' });
+  assert.equal(verified.trips.T0001.status, 'closed');
+  assert.equal(verified.trips.T0001.actual, 160);
+  assert.equal(verified.trips.T0001.loss, 5);
+  assert.equal(verified.trips.T0001.returned, 35);
+  assert.equal(totals(verified).stock, 1155);
+  assert.equal(totals(verified).delivered, 160);
+  assert.equal(totals(verified).lost, 5);
+  assert.equal(totals(verified).ledgerWater, 1320);
+  const statement = settlement(verified,'T0001');
+  assert.equal(statement.amounts.counted, 35);
+  assert.equal(statement.amounts.received, 160);
+  assert.equal(statement.evidence.well.back, 35);
+  assert.equal(statement.evidence.slope[0].slip, 'SLIP-A1');
+  assert.equal(statement.evidence.slope[0].label, '与原趟相符');
+  const replay = record(verified, { revision: verified.revision, action:'verify', id:'T0001',
+    slip:'SLIP-A1', verdict:'match', at:76, note:'与回井相符' });
+  assert.equal(replay.replay, true);
+  assert.equal(totals(replay.day).stock, 1155);
+  const late = record(verified, { revision: verified.revision, action:'proof', id:'T0001',
+    slip:'SLIP-A1', plot:'N1', at:45, actual:160, note:'手机脱网签收' });
+  assert.equal(late.replay, true);
+  assert.equal(late.day.revision, verified.revision);
+  assert.equal(totals(late.day).ledgerWater, 1320);
+  assert.throws(() => act(verified,'proof',{ slip:'SLIP-Z9', plot:'N1', at:44, actual:10,
+    note:'新凭据不能再加' }), { code:'phase' });
+});
+
+test('补证冲突不改损耗和实送，仍可回查原清点与原签收后结清', () => {
+  let day = act(book(),'draw',{ at:3 });
+  day = act(day,'proof',{ slip:'SLIP-C3', plot:'N1', at:45, actual:180, note:'山边记了 180' });
+  day = act(day,'back',{ at:75, back:35 });
+  const conflict = act(day,'verify',{ slip:'SLIP-C3', verdict:'conflict', at:76, note:'与回井不符' });
+  const trip = conflict.trips.T0001;
+  assert.equal(trip.status, 'pending');
+  assert.equal(trip.actual, 0);
+  assert.equal(trip.loss, 0);
+  assert.equal(totals(conflict).delivered, 0);
+  assert.equal(totals(conflict).lost, 0);
+  assert.equal(totals(conflict).awaiting, 165);
+  const statement = settlement(conflict,'T0001');
+  assert.equal(statement.amounts.counted, 35);
+  assert.equal(statement.evidence.slope[0].status, 'conflicted');
+  assert.ok(statement.findings.some(row => row.kind === 'conflict'));
+  assert.ok(statement.findings.some(row => row.kind === 'checked'));
+  const closed = act(conflict,'settle',{ at:80 });
+  assert.equal(closed.trips.T0001.status, 'closed');
+  assert.equal(closed.trips.T0001.loss, 165);
+  assert.equal(totals(closed).stock, 1155);
+  assert.equal(totals(closed).ledgerWater, 1320);
+});

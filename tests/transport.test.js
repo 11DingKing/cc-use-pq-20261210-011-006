@@ -125,6 +125,8 @@ test('内容哈希的缓存边界与拆分入口和路线图文件相符', async
   assert.ok(!compact.imports.includes(art.href));
   assert.ok(finite(compact.brotli) && compact.brotli < compact.bytes);
   assert.ok(compact.bytes < single.files[0].bytes * .65);
+  assert.ok(compact.bytes < 24 * 1024);
+  assert.ok(compact.brotli < 24 * 1024);
   assert.ok(map.dynamic.includes(art.href));
   assert.ok(compact.dynamic.includes(map.href));
   const route = await get('/mobile/V1');
@@ -139,6 +141,14 @@ test('内容哈希的缓存边界与拆分入口和路线图文件相符', async
   assert.match(bundle.headers.get('content-type'),/^text\/javascript/);
   const expected = await readFile(join(base,'split',art.href),'utf8');
   assert.equal(await bundle.text(),expected);
+  const worker = await get('/sw.js');
+  assert.equal(worker.status,200);
+  assert.match(worker.headers.get('content-type'),/^text\/javascript/);
+  assert.match(worker.headers.get('cache-control'),/no-cache/);
+  const shellText = await worker.text();
+  assert.ok(shellText.includes(split.entry));
+  assert.ok(!shellText.includes(art.href));
+  assert.ok(shellText.split(',').length < 80);
   const css = await get('/ridge.css');
   assert.equal(css.status,200);
   assert.equal(css.headers.get('cache-control'),'no-cache');
@@ -187,4 +197,55 @@ test('路线与确认使用同一个快照，选择其他趟时不能看到同�
   assert.equal(evidence.events[0].vehicle,'窄道轻车');
   assert.equal(evidence.events[0].trip,'T0001');
   assert.equal(evidence.next,null);
+}));
+
+test('山边凭据经 HTTP 交井边后可按车辆取首笔待核，重交同一事实不消耗水量', async () => withApp(async ({ get,post }) => {
+  await post('reserve-A',booking);
+  await post('drawing-A',{ revision:1, action:'draw', id:'T0001', at:3, note:'井口装水' });
+  const signed = await post('proofing-A',{ revision:2, action:'proof', id:'T0001', slip:'SLIP-HTTP',
+    plot:'N1', at:45, actual:160, note:'坡上无网签收', recordedAt:3 });
+  assert.equal(signed.status,201);
+  assert.equal((await signed.json()).event.proofStatus,'pending');
+  const pending = await get('/api/proofs?vehicle=V1');
+  assert.equal(pending.status,200);
+  const first = await pending.json();
+  assert.equal(first.pending,1);
+  assert.equal(first.proofs.length,1);
+  assert.equal(first.proofs[0].slip,'SLIP-HTTP');
+  assert.equal(first.proofs[0].back,null);
+  const other = await (await get('/api/proofs?vehicle=V2')).json();
+  assert.equal(other.pending,0);
+  const again = await post('proofing-A',{ revision:2, action:'proof', id:'T0001', slip:'SLIP-HTTP',
+    plot:'N1', at:45, actual:160, note:'坡上无网签收', recordedAt:3 });
+  assert.equal(again.status,200);
+  assert.equal((await again.json()).event.seq,3);
+  const state = await (await get('/api/desk')).json();
+  assert.equal(state.figures.cargo,200);
+  assert.equal(state.figures.delivered,0);
+  assert.deepEqual(state.pending,{ awaiting:0, checked:0 });
+  assert.equal(state.waiting.count,1);
+  const round = await (await get('/api/vehicle/V1')).json();
+  assert.equal(round.waiting.slip,'SLIP-HTTP');
+  assert.equal(round.trip.status,'loaded');
+  await post('counting-A',{ revision:3, action:'back', id:'T0001', at:75, back:35, note:'先清点余水' });
+  const counted = await (await get('/api/proofs?trip=T0001')).json();
+  assert.equal(counted.proofs[0].back,35);
+  const held = await (await get('/api/desk')).json();
+  assert.deepEqual(held.pending,{ awaiting:165, checked:0 });
+  const proofEvent = (await (await get('/api/history?trip=T0001&take=20')).json())
+    .events.find(row => row.action === 'proof');
+  assert.equal(proofEvent.at,45);
+  const verified = await post('verifying-A',{ revision:4, action:'verify', slip:'SLIP-HTTP',
+    verdict:'match', at:76, note:'与原趟相符' });
+  assert.equal(verified.status,201);
+  const settled = await (await get('/api/settlement?trip=T0001')).json();
+  assert.equal(settled.amounts.received,160);
+  assert.equal(settled.amounts.returned,35);
+  assert.equal(settled.amounts.lost,5);
+  const history = await (await get('/api/history?trip=T0001&take=20')).json();
+  assert.ok(history.events.some(row => row.slip === 'SLIP-HTTP' && row.proofStatus === 'matched'));
+  const csv = await (await get('/api/water.csv?version=5&trip=T0001')).text();
+  assert.match(csv,/回井清点/);
+  assert.match(csv,/补证到井/);
+  assert.match(csv,/核定补证/);
 }));

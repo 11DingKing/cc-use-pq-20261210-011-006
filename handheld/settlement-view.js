@@ -17,11 +17,24 @@ function checkpointTable(data) {
 }
 function waterRows(data) {
   const labels = [
-    ['requested','预约水量'], ['loaded','实取'], ['received','实送'], ['returned','回井'],
-    ['lost','损耗'], ['onTruck','尚在车载'], ['deficit','未达到预约'],
+    ['requested','预约水量'], ['loaded','实取'], ['received','实送'], ['counted','井边清点'],
+    ['returned','回井'], ['awaiting','待查余量'], ['lost','损耗'], ['onTruck','尚在车载'],
+    ['deficit','未达到预约'],
   ];
   return h('dl', { class: 'totals' }, labels.map(([id,name]) =>
     h('div', {}, h('dt', {}, name), h('dd', {}, liters(data.amounts[id])))));
+}
+
+function evidenceSets(data) {
+  const slope = data.evidence.slope;
+  const well = data.evidence.well;
+  return box(h('h2', {}, '井边原清点与山边原签收'),
+    well ? table('井边回井清点', ['清点时间', '回井水量', '已核对物量', '待查余量'],
+      [[asTime(well.at), liters(well.back), well.counted ? '已核对' : '未核对', liters(well.remaining)]])
+      : text('井边尚未清点本趟回井量。'),
+    slope.length ? table('山边原签收', ['凭据', '签收时间', '地块', '实收', '状态', '说明'],
+      slope.map(row => [row.slip, asTime(row.at), row.plotName, liters(row.actual), row.label, row.note]))
+      : text('本趟没有山边原签收。'));
 }
 
 export async function show(main, signal) {
@@ -35,6 +48,7 @@ export async function show(main, signal) {
       text(data.route.join(' → ')), waterRows(data), findings),
     box(checkpointTable(data), data.cancelled ? text('撤回于 ' + time(data.cancelled.at)
       + ' · ' + data.cancelled.note) : null),
+    evidenceSets(data),
     h('div', { class: 'actions' }, anchor('/history?' + params, '查看同版本原据'),
       anchor('/api/water.csv?' + params, '下载同版本 CSV'), anchor('/', '返回井边调度')));
 }

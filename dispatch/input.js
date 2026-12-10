@@ -30,3 +30,7 @@ export function key(id) {
   ensure(typeof id === 'string' && /^[a-zA-Z0-9-]{7,80}$/.test(id), 'request', '缺少有效办理号');
   return id;
 }
+export function slip(id) {
+  ensure(typeof id === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(id), 'slip', '缺少有效的山边凭据号');
+  return id;
+}

@@ -12,6 +12,9 @@ const sub = /^\/mobile\/([A-Z][0-9])$/.exec(path);
 const main = document.querySelector('main');
 const mast = document.querySelector('#masthead');
 const scope = new AbortController();
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => { /* 离线壳不可用时仍可在联网下办理 */ });
+}
 window.addEventListener('pageshow', event => {
   if (event.persisted) location.reload();
 });

@@ -15,8 +15,11 @@ const action = (fields, defaults = {}) => Object.assign(defaults, Object.fromEnt
 function figures(info) {
   const headings = { stock: '井内实量', usable: '可预约', reserved: '待取水', cargo: '当前车载',
     delivered: '合计实送', lost: '损耗' };
+  const pending = info.pending ?? { awaiting: 0, checked: 0 };
   return h('dl', { class: 'totals' }, Object.entries(headings).map(([name, label]) =>
-    h('div', {}, h('dt', {}, label), h('dd', {}, liters(info.figures[name])))));
+    h('div', {}, h('dt', {}, label), h('dd', {}, liters(info.figures[name])))), [
+      ['待查余量', liters(pending.awaiting)], ['已核补证', pending.checked + ' 笔'],
+    ].map(([label, value]) => h('div', {}, h('dt', {}, label), h('dd', {}, value))));
 }
 
 function need(info) {
@@ -117,6 +120,69 @@ function cancellations(info, reload, signal) {
   return box(h('h2', {}, '释放预约'), form);
 }
 
+function returns(info, reload, signal) {
+  const live = info.trips.filter(row => row.status === 'loaded');
+  if (!live.length) return null;
+  const list = select('id', live.map(row => [row.id, row.id + ' · ' + row.plotName]));
+  const at = number('at', info.minute, info.minute, 1440);
+  const back = number('back', 0, 0, live[0].cargo);
+  const remark = h('input', { name: 'note', maxlength: 100, required: true });
+  const go = button('登记回井清点', 'submit');
+  const feedback = h('div', { 'aria-live': 'polite' });
+  const form = h('form', {}, field('车辆任务', list), field('清点分钟', at),
+    field('实带回井升数', back), field('清点说明', remark), go, feedback);
+  submit(form, go, async data => {
+    const values = action(data, { action: 'back', revision: info.revision });
+    values.at = Number(values.at);
+    values.back = Number(values.back);
+    try {
+      await send(values);
+      if (!signal.aborted) await reload('已清点回井 ' + liters(values.back)
+        + '，未到的山边签收仍可后补核对。');
+    } catch (err) {
+      if (!signal.aborted) feedback.replaceChildren(status(err.message, true));
+    }
+  });
+  list.addEventListener('change', () => {
+    const picked = live.find(row => row.id === list.value);
+    if (picked) back.max = picked.cargo;
+  });
+  return box(h('h2', {}, '回井清点'),
+    text('山边原签收可能尚未到达。可先按车辆带回的实物登记已清点回井量，余量随后按补证核定。'), form);
+}
+
+function proofs(info, reload, signal) {
+  const first = info.waiting.first;
+  if (!first) return null;
+  const list = select('slip', [[first.slip, first.slip + ' · ' + first.plotName + ' · '
+    + liters(first.actual) + (first.back === null ? ' · 未清点回井' : ' · 回井 ' + liters(first.back))]]);
+  const verdict = select('verdict', [['match', '与原趟和回井数相符'], ['conflict', '与原趟或回井数冲突']]);
+  const remark = h('input', { name: 'note', maxlength: 100, required: true });
+  const at = number('at', info.minute, info.minute, 1440);
+  const go = button('核定补证', 'submit');
+  go.disabled = first.back === null;
+  const feedback = h('div', { 'aria-live': 'polite' });
+  const form = h('form', {}, field('待核山边签收', list), field('核定结论', verdict),
+    field('核定分钟', at), field('核定说明', remark), go, feedback);
+  submit(form, go, async data => {
+    try {
+      const result = await send({
+        action: 'verify', revision: info.revision, slip: String(data.get('slip')),
+        verdict: data.get('verdict'), at: Number(data.get('at')), note: data.get('note'),
+      });
+      if (!signal.aborted) await reload(result.body.status === 'closed'
+        ? '补证已核定，实送和损耗按核定结果更新。' : '补证已记为冲突，损耗和实送暂不变动。');
+    } catch (err) {
+      if (!signal.aborted) feedback.replaceChildren(status(err.message, true));
+    }
+  });
+  return box(h('h2', {}, '待核山边签收'),
+    text(first.back === null
+      ? '山边原签收 ' + first.slip + ' 已到井边，但尚未清点回井量。先登记回井清点，再核定补证。'
+      : '井边已清点回井 ' + liters(first.back) + '，山边原签收 ' + liters(first.actual)
+        + ' 尚待核定。只有与原趟和回井数相符的补证才计入实送与损耗。'), form);
+}
+
 export async function show(main, signal) {
   async function refresh(message) {
     const info = await load('desk', signal);
@@ -127,6 +193,7 @@ export async function show(main, signal) {
     manual.addEventListener('click', () => refresh().catch(error => station.append(status(error.message, true))));
     station.append(...[h('h1', {}, info.title), text('班次至第 ' + info.minute + ' 分钟 · 原有 ' + liters(info.figures.starting)),
       message ? status(message) : null, figures(info), box(need(info)), alternativesBox(info, choices), editor(info, choices, refresh, signal),
+      returns(info, refresh, signal), proofs(info, refresh, signal),
       box(h('h2', {}, '值勤入口'),
         h('div', { class: 'actions' }, info.vehicles.map(row => anchor('/mobile/' + row.id, row.name)), manual)),
       box(trips(info)), cancellations(info, refresh, signal)].filter(Boolean));

@@ -1,13 +1,25 @@
 import { fleet, locations, plots, points, roads, station, vehicles } from '../watershed/terrain.js';
 import { integer, selected } from './input.js';
-import { continuing, phaseNames, shortfall, totals } from './quantities.js';
+import { continuing, phaseNames, proofNames, shortfall, totals } from './quantities.js';
+
+function proofView(proof) {
+  return {
+    slip: proof.slip, plot: proof.plot, plotName: points[proof.plot].name,
+    at: proof.at, actual: proof.actual,
+    note: proof.note, status: proof.status, label: proofNames[proof.status],
+    verifiedAt: proof.verifiedAt, verifyNote: proof.verifyNote,
+  };
+}
 
 function dispatchView(trip) {
+  const proofs = (trip.proofs ?? []).map(proofView);
   return {
     id: trip.id, plot: trip.plot, plotName: points[trip.plot].name,
     vehicle: trip.vehicle, display: fleet[trip.vehicle].name, phase: phaseNames[trip.status],
     liters: trip.liters, status: trip.status, slot: trip.slot, until: trip.until,
     actual: trip.actual, returned: trip.returned, loss: trip.loss, cargo: trip.cargo,
+    proofs, pendingBack: trip.pendingBack, countedAt: trip.countedAt, verifiedAt: trip.verifiedAt,
+    firstProof: proofs.find(row => row.status === 'pending') ?? null,
   };
 }
 
@@ -18,8 +30,17 @@ function actions(trip, minute) {
     return from <= to ? [{ id: 'draw', from, to, name: '井口取水' }] : [];
   }
   if (trip.status === 'loaded') {
+    if (trip.proofs?.length) {
+      return [{ id: 'back', from: Math.max(minute, trip.drawnAt + trip.route.out.minutes
+        + trip.route.watering + trip.route.back.minutes), key: 'back', max: trip.cargo, name: '回井清点' }];
+    }
     return [{ id: 'deliver', from: Math.max(minute, trip.drawnAt + trip.route.out.minutes),
       key: 'actual', max: trip.cargo, name: '确认实送' }];
+  }
+  if (trip.status === 'pending') {
+    const blocked = trip.proofs.some(row => row.status === 'pending');
+    return blocked ? [] : [{ id: 'settle', from: Math.max(minute, trip.pendingAt),
+      name: '结清回井' }];
   }
   return [{ id: 'settle', from: Math.max(minute, trip.deliveredAt + trip.route.back.minutes),
     key: 'back', max: trip.cargo, name: '结清回井' }];
@@ -33,24 +54,50 @@ export function vehicleSnapshot(day, id) {
   const expired = queue.filter(row => row.slot + row.loadMinutes < day.now);
   const next = queue.find(row => row.slot + row.loadMinutes >= day.now) ?? expired[0];
   const trip = active ?? next;
+  const waiting = Object.values(day.trips).filter(row => row.vehicle === id)
+    .flatMap(row => (row.proofs ?? []).filter(proof => proof.status === 'pending')
+      .map(proof => ({ ...proofView(proof), trip: row.id })))[0] ?? null;
   return {
     revision: day.revision, minute: day.now, id, vehicle: vehicle.name,
     pending: queue.length, expired: expired.length, title: station.title,
+    waiting,
     trip: trip ? { ...dispatchView(trip), route: trip.route.names, actions: actions(trip, day.now) } : null,
+  };
+}
+
+export function pendingProofs(day) {
+  return Object.values(day.trips).flatMap(trip => (trip.proofs ?? [])
+    .filter(proof => proof.status === 'pending')
+    .map(proof => ({ ...proofView(proof), trip: trip.id, vehicle: trip.vehicle,
+      display: fleet[trip.vehicle].name, plotName: points[trip.plot].name, back: trip.pendingBack })));
+}
+
+export function proofPage(day, options) {
+  const take = integer(options.take, '凭据条数', 1, 20);
+  if (options.trip) selected(day.trips, options.trip, '任务');
+  if (options.vehicle) selected(fleet, options.vehicle, '车辆');
+  const list = pendingProofs(day).filter(row =>
+    (!options.trip || row.trip === options.trip) && (!options.vehicle || row.vehicle === options.vehicle));
+  return {
+    revision: day.revision, minute: day.now, pending: list.length, take,
+    proofs: list.slice(0, take),
   };
 }
 
 export function deskSnapshot(day) {
   const summary = totals(day);
+  const waiting = pendingProofs(day);
   return {
     revision: day.revision, minute: day.now, title: station.title, close: station.close,
     figures: {
       stock: summary.stock, usable: summary.usable, reserved: summary.reserved, cargo: summary.onTruck,
       delivered: summary.delivered, lost: summary.lost, starting: summary.ledgerWater,
     },
+    pending: { awaiting: summary.awaiting, checked: summary.checked },
     vehicles: vehicles.map(row => ({ id: row.id, name: row.name, tank: row.tank })),
     plots: plots.map(row => ({ ...row, name: points[row.id].name, ...shortfall(row, summary) })),
     trips: Object.values(day.trips).map(dispatchView).reverse(),
+    waiting: { count: waiting.length, first: waiting[0] ?? null },
   };
 }
 
@@ -99,5 +146,5 @@ export function evidenceCsv(day, options) {
     ...day.events.filter(row => row.seq <= version && (!options.trip || row.trip === options.trip))
       .map(row => fields.map(field => row[field])),
   ];
-  return '\ufeff' + rows.map(row => row.map(cell).join(',')).join('\r\n') + '\r\n';
+  return '﻿' + rows.map(row => row.map(cell).join(',')).join('\r\n') + '\r\n';
 }

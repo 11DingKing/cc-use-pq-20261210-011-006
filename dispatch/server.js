@@ -56,6 +56,11 @@ function query(store, req, res, path, params) {
   if (path === '/api/desk') return reply(res, 200, store.desk());
   if (path === '/api/options') return reply(res, 200, store.allocation(opt(params, 'from')));
   const trip = params.get('trip');
+  if (path === '/api/proofs') {
+    const vehicle = params.get('vehicle') ?? undefined;
+    return reply(res, 200, store.proofs({ trip: trip ?? undefined, vehicle,
+      take: opt(params, 'take', 1) }));
+  }
   if (path === '/api/settlement') return reply(res, 200, store.settlement(trip));
   if (path === '/api/map') return reply(res, 200, store.routes(trip));
   const version = opt(params, 'version');
@@ -80,6 +85,9 @@ async function route(store, dist, req, res) {
   if (pathname.startsWith('/api/')) return query(store, req, res, pathname, searchParams);
   if (assets.test(pathname)) return reply(res, 200, await readFile(join(dist, pathname)), {
     'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'public, max-age=31536000, immutable',
+  });
+  if (pathname === '/sw.js') return reply(res, 200, await readFile(join(dist, 'sw.js')), {
+    'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache',
   });
   if (pathname === '/ridge.css') return reply(res, 200, await readFile(join(dist, 'ridge.css')),
     { 'Content-Type': 'text/css; charset=utf-8', 'Cache-Control': 'no-cache' });
